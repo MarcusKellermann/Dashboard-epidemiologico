@@ -1,268 +1,543 @@
-import dash
-from dash import Dash, dcc, html, Input, Output
-import dash_bootstrap_components as dbc
-import plotly.express as px
-import plotly.graph_objects as go
+
+import base64
+import io
+import json
+import redis
 import numpy as np
 import pandas as pd
-import json
 
-CENTER_LAT , CENTER_LON = -14.272572694355336, -51.25567404158474
+from sqlalchemy import create_engine
 
-df_states= pd.read_csv("df_states.csv")
-df_brasil= pd.read_csv("df_brasil.csv")
-
-df_states_ = df_states[df_states["data"]== "2020-05-13"]
-
-brazil_states= json.load(open("TuberculoseDashboard/geojson/brazil_geo.json", "r"))
-
-df_data= df_states[df_states["estado"] == "RJ"]
-
-select_colums={"casosAcumulado": "Casos Acumulados",
-               "casosNovos": "Novos Casos",
-                "obitosAcumulado": "Obitos Totais",
-                "obitosNovos": "Obitos por Dia"}
-
-#========================
-# Instanciaçao do Dash
-app = Dash(__name__, external_stylesheets=[dbc.themes.CYBORG])
-
-#Cria o mapa com informaçoes
-fig = px.choropleth_mapbox(
-    df_states_,
-    locations="estado",
-    color="casosNovos",
-    center={"lat":-16.95,"lon":-47.78},
-    zoom=4,
-    geojson=brazil_states,
-    color_continuous_scale="Reds",
-    opacity=0.4,
-    hover_data={"casosAcumulado":True, "casosNovos": True, "obitosNovos": True, "estado": True}
+from dash import (
+    dcc,
+    html,
+    Input,
+    Output,
+    State
 )
 
-fig.update_layout(
-    paper_bgcolor="#242424",
-    autosize = True,
-    margin=go.Margin(l=0, r=0, t=0, b=0),
-    showlegend=False,
-    mapbox_style="carto-darkmatter"
+import dash_bootstrap_components as dbc
+
+import plotly.express as px
+import plotly.graph_objects as go
+
+
+# =====================================
+# CONEXÃO COM O BANCO
+# =====================================
+
+engine = create_engine(
+    "postgresql://postgres:marvin412@localhost/covid_db"
 )
 
-#Cria o  Grafico de linhas
-fig2= go.Figure(layout={"template": "plotly_dark"})
-fig2.add_trace(go.Scatter(x=df_data["data"],y=df_data["casosAcumulado"]))
 
-fig2.update_layout(
-    paper_bgcolor="#242424",
-    plot_bgcolor="#242424",
-    autosize= True,
-    margin=dict(l=10, r=10, t=10, b=10)
+# =====================================
+# CONSTANTES
+# =====================================
+
+CENTER_LAT = -14.272572694355336
+CENTER_LON = -51.25567404158474
+
+
+# =====================================
+# GEOJSON
+# =====================================
+
+brazil_states = json.load(
+    open(
+        "Dashboard/geojson/brazil_geo.json",
+        "r"
+    )
 )
 
-#========================
-# Layout
 
-app.layout = dbc.Container(
+# =====================================
+# CARREGA DADOS
+# =====================================
+
+def load_data():
+
+    query = """
+    SELECT *
+    FROM covid
+    """
+
+    df = pd.read_sql(
+        query,
+        engine
+    )
+
+    df.rename(
+        columns={
+            "casosacumulado": "casosAcumulado",
+            "casosnovos": "casosNovos",
+            "obitosacumulado": "obitosAcumulado",
+            "obitosnovos": "obitosNovos"
+        },
+        inplace=True
+    )
+
+    if "data" in df.columns:
+        df["data"] = pd.to_datetime(df["data"])
+
+    return df
+
+
+# =====================================
+# CAMPOS DO DROPDOWN
+# =====================================
+
+select_columns = {
+
+    "casosAcumulado": "Casos Acumulados",
+
+    "casosNovos": "Novos Casos",
+
+    "obitosAcumulado": "Óbitos Totais",
+
+    "obitosNovos": "Óbitos por Dia"
+
+}
+
+
+# =====================================
+# FIGURAS INICIAIS
+# =====================================
+
+fig = go.Figure()
+
+fig2 = go.Figure(
+    layout={
+        "template": "plotly_dark"
+    }
+)
+
+# =====================================
+# LAYOUT DO DASHBOARD
+# =====================================
+
+dashboard_layout = dbc.Container(
+
     dbc.Row([
-        
+
         dbc.Col([
+
             html.Div([
-              html.Img(id="logo", src=app.get_asset_url("Petlogo.png"),height=50),
-              html.H5("Casos Covid"),
-             dbc.Button("POA",color="primary",id="location-button",size="lg")
-            ], style={}),
 
-            html.P("Informe a data que deseja obter informaçoes:", style={"margin-top":"40px"}),
+                html.H5("Casos Covid"),
 
-            html.Div(id="div-test", children=[
-                dcc.DatePickerSingle(
-                    id="date-picker",
-                    min_date_allowed=df_brasil["data"].min(),
-                    max_date_allowed=df_brasil["data"].max(),
-                    initial_visible_month=df_brasil["data"].min(),
-                    date=df_brasil["data"].max(),
-                    display_format="MMMM D, YYYY",
-                    style={"border": "0px solid black"}
+                dbc.Button(
+                    "BRASIL",
+                    color="primary",
+                    id="location-button",
+                    size="lg"
                 )
+
             ]),
 
-        dbc.Row([
+            html.P(
+                "Informe a data que deseja obter informações:",
+                style={
+                    "margin-top": "40px"
+                }
+            ),
 
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardBody([
-                        html.Span("Casos Tratados"),
-                        html.H3(style={"color": "#adfc92"},id="casos-recuperados-text"),
-                        html.Span("Em Acompanhamento"),
-                        html.H5(id="em-acompanhamento-text")
-                    ])
-                ], color="light", outline=True, style={"margin-top": "10px","box-shadow": "0 4px 4px 0 rgba(0,0,0,0.15), 0 4px 20px 0 rgba(0,0,0,0.19)","color": "#FFFFFF"})
-            ], md=4),
+            dcc.Upload(
 
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardBody([
-                        html.Span("Casos confirmados totais"),
-                        html.H3(style={"color": "#389fd6"},id="casos-confirmados-text"),
-                        html.Span("Novos Casos na data"),
-                        html.H5(id="novos-casos-text")
-                    ])
-                ], color="light", outline=True, style={"margin-top": "10px","box-shadow": "0 4px 4px 0 rgba(0,0,0,0.15), 0 4px 20px 0 rgba(0,0,0,0.19)","color": "#FFFFFF"})
-            ], md=4),
+                id="upload-data",
 
-            dbc.Col([
-                dbc.Card([
-                    dbc.CardBody([
-                        html.Span("Obitos confirmados"),
-                        html.H3(style={"color": "#DF2935"},id="obitos-text"),
-                        html.Span("Obitos na data"),
-                        html.H5(id="obitos-na-data-text")
-                    ])
-                ], color="light", outline=True, style={"margin-top": "10px","box-shadow": "0 4px 4px 0 rgba(0,0,0,0.15), 0 4px 20px 0 rgba(0,0,0,0.19)","color": "#FFFFFF"})
-            ], md=4),
-           
-        ]),
-
-            html.Div([
-                html.P("Selecione o tipo de dado que deseja visualizar:", style={"margin-top":"25px"}),
-
-                dcc.Dropdown(
-                    id="location-dropdown",
-                    options=[{"label": j, "value": i} for i , j in select_colums.items()],
-                    value="casosNovos",
-                    style={"margin-top": "10px"}
+                children=html.Div(
+                    [
+                        "Upload Excel"
+                    ]
                 ),
 
-                dcc.Graph(id="line-graph", figure=fig2)
+                style={
+                    "margin-top": "15px",
+                    "padding": "5px",
+                    "border": "1px solid gray",
+                    "textAlign": "center",
+                    "cursor": "pointer"
+                },
+
+                multiple=False
+
+            ),
+
+            html.Div(
+                id="upload-status"
+            ),
+
+            dcc.DatePickerSingle(
+
+                id="date-picker",
+
+                min_date_allowed="2020-01-01",
+
+                max_date_allowed="2030-01-01",
+
+                date="2020-05-13",
+
+                display_format="YYYY-MM-DD"
+
+            ),
+
+            dbc.Row([
+
+                dbc.Col([
+
+                    dbc.Card([
+
+                        dbc.CardBody([
+
+                            html.Span(
+                                "Casos confirmados totais"
+                            ),
+
+                            html.H3(
+                                id="casos-confirmados-text",
+                                style={
+                                    "color": "#389fd6"
+                                }
+                            ),
+
+                            html.Span(
+                                "Novos Casos na data"
+                            ),
+
+                            html.H5(
+                                id="novos-casos-text"
+                            )
+
+                        ])
+
+                    ])
+
+                ], md=4),
+
+                dbc.Col([
+
+                    dbc.Card([
+
+                        dbc.CardBody([
+
+                            html.Span(
+                                "Óbitos confirmados"
+                            ),
+
+                            html.H3(
+                                id="obitos-text",
+                                style={
+                                    "color": "#DF2935"
+                                }
+                            ),
+
+                            html.Span(
+                                "Óbitos na data"
+                            ),
+
+                            html.H5(
+                                id="obitos-na-data-text"
+                            )
+
+                        ])
+
+                    ])
+
+                ], md=4)
+
             ]),
 
-        ], md=5, style={"padding": "25px", "background-color": "#242424"}),
+            html.Div([
+
+                dcc.Dropdown(
+
+                    id="location-dropdown",
+
+                    options=[
+                        {
+                            "label": j,
+                            "value": i
+                        }
+                        for i, j in select_columns.items()
+                    ],
+
+                    value="casosNovos",
+
+                    style={
+                        "margin-top": "10px"
+                    }
+
+                ),
+
+                dcc.Graph(
+                    id="line-graph",
+                    figure=fig2
+                )
+
+            ])
+
+        ],
+
+        md=5,
+
+        style={
+            "padding": "25px",
+            "background-color": "#242424"
+        }),
 
         dbc.Col([
-            dcc.Loading(
-                id="loading-1",
-                type="default",
-                children=[
-                    dcc.Graph(id="choropleth-map", figure=fig,style={"height": "100vh","margin-right": "10px"})
-                ]
+
+            dcc.Graph(
+
+                id="choropleth-map",
+
+                figure=fig,
+
+                style={
+                    "height": "100vh"
+                }
+
             )
+
         ], md=7)
 
-    ], className="g-0"),
-fluid=True)
+    ],
 
-#========
-#Interatividade
+    className="g-0"),
 
-@app.callback(
+    fluid=True
+
+)
+
+
+# =====================================
+# REGISTRO DOS CALLBACKS
+# =====================================
+
+def register_callbacks(app):
+
+    # =====================================
+    # STATUS
+    # =====================================
+
+    @app.callback(
         [
-            Output("casos-recuperados-text", "children"),
-            Output("em-acompanhamento-text", "children"),
             Output("casos-confirmados-text", "children"),
             Output("novos-casos-text", "children"),
             Output("obitos-text", "children"),
             Output("obitos-na-data-text", "children"),
-         ],
-        [Input("date-picker","date"), Input("location-button","children")]
+        ],
+        [
+            Input("date-picker", "date"),
+            Input("location-button", "children")
+        ]
+    )
+    def display_status(date, location):
+
+        date = pd.to_datetime(date)
+
+        df_s = load_data()
+
+        df_b = (
+            df_s
+            .groupby("data")
+            .sum(numeric_only=True)
+            .reset_index()
         )
-def display_status(date,location):
 
-    if location=="BRASIL":
-        df_data_on_date= df_brasil[df_brasil["data"]==date]
-    else:
-         df_data_on_date=df_states[(df_states["estado"]==location) & (df_states["data"]==date)]
+        if location == "BRASIL":
+            df_data_on_date = df_b[df_b["data"] == date]
+        else:
+            df_data_on_date = df_s[
+                (df_s["estado"] == location)
+                &
+                (df_s["data"] == date)
+            ]
 
-    recuperados_novos = "-" if df_data_on_date["Recuperadosnovos"].isna().values[0] else f' { int (df_data_on_date["Recuperadosnovos"].values[0]):,}'.replace(",", ".")
-    acompanhamentos_novos = "-" if df_data_on_date["emAcompanhamentoNovos"].isna().values[0] else df_data_on_date["emAcompanhamentoNovos"].values[0]
-    casos_acumulados = "-" if df_data_on_date["casosAcumulado"].isna().values[0] else f' { int (df_data_on_date["casosAcumulado"].values[0]):,}'.replace(",", ".")
-    casos_novos = "-" if df_data_on_date["casosNovos"].isna().values[0] else df_data_on_date["casosNovos"].values[0]
-    obitos_acumulados = "-" if df_data_on_date["obitosAcumulado"].isna().values[0] else f' { int (df_data_on_date["obitosAcumulado"].values[0]):,}'.replace(",", ".")
-    obitos_novos = "-" if df_data_on_date["obitosNovos"].isna().values[0] else df_data_on_date["obitosNovos"].values[0]
+        if df_data_on_date.empty:
+            return "-", "-", "-", "-"
 
-    return (
-        recuperados_novos,
-        acompanhamentos_novos,
-        casos_acumulados,
-        casos_novos,
-        obitos_acumulados,
-        obitos_novos,
+        row = df_data_on_date.iloc[0]
+
+        return (
+            row.get("casosAcumulado", "-"),
+            row.get("casosNovos", "-"),
+            row.get("obitosAcumulado", "-"),
+            row.get("obitosNovos", "-"),
+        )
+
+    # =====================================
+    # GRÁFICO DE LINHA
+    # =====================================
+
+    @app.callback(
+        Output("line-graph", "figure"),
+        [
+            Input("location-dropdown", "value"),
+            Input("location-button", "children")
+        ]
     )
+    def plot_line_graph(plotly_type, location):
 
-@app.callback(
-    Output("line-graph", "figure"), 
-    [Input("location-dropdown", "value"), Input("location-button", "children")]
-)
-def plot_line_graph(plotly_type, location):
+        df_s = load_data()
 
-    if location == "BRASIL":
-        df_data_on_location = df_brasil.copy()
-    else:
-        df_data_on_location = df_states[df_states["estado"]==location]
+        df_b = (
+            df_s
+            .groupby("data")
+            .sum(numeric_only=True)
+            .reset_index()
+        )
 
-    bar_plots = ["casosNovos","obitosNovos"]
+        if location == "BRASIL":
+            df_data = df_b.copy()
+        else:
+            df_data = df_s[
+                df_s["estado"] == location
+            ]
 
-    fig2= go.Figure(layout={"template": "plotly_dark"})
+        fig2 = go.Figure(
+            layout={
+                "template": "plotly_dark"
+            }
+        )
 
-    if plotly_type in bar_plots:
-        fig2.add_trace(go.Bar(x=df_data_on_location["data"], y=df_data_on_location[plotly_type]))
-    else:
-        fig2.add_trace(go.Scatter(x=df_data_on_location["data"], y=df_data_on_location[plotly_type]))
+        if plotly_type in [
+            "casosNovos",
+            "obitosNovos"
+        ]:
 
-    fig2.update_layout(
-        paper_bgcolor="#242424",
-        plot_bgcolor="#242424",
-        autosize= True,
-        margin=dict(l=10, r=10, t=10, b=10)
+            fig2.add_bar(
+                x=df_data["data"],
+                y=df_data[plotly_type]
+            )
+
+        else:
+
+            fig2.add_scatter(
+                x=df_data["data"],
+                y=df_data[plotly_type]
+            )
+
+        return fig2
+
+    # =====================================
+    # MAPA
+    # =====================================
+
+    @app.callback(
+        Output("choropleth-map", "figure"),
+        Input("date-picker", "date")
     )
+    def update_map(date):
 
-    return fig2
+        date = pd.to_datetime(date)
 
+        df_s = load_data()
 
-@app.callback(
-    Output("choropleth-map","figure"),
-    [Input("date-picker","date")]
-)
-def update_map(date):
+        df_data = df_s[
+            df_s["data"] == date
+        ]
 
-    df_data_on_states = df_states[df_states["data"]== date]
+        if df_data.empty:
+            return go.Figure()
 
-    fig = px.choropleth_mapbox(
-        df_data_on_states,
-        locations="estado",
-        geojson=brazil_states,
-        center={"lat": CENTER_LAT,"lon": CENTER_LON},
-        zoom=4,
-        color="casosAcumulado",
-        color_continuous_scale="Reds",
-        opacity=0.55,
-        hover_data={"casosAcumulado": True, "casosNovos":True, "obitosNovos": True, "estado":False}
+        fig = px.choropleth_mapbox(
+            df_data,
+            locations="estado",
+            geojson=brazil_states,
+            center={
+                "lat": CENTER_LAT,
+                "lon": CENTER_LON
+            },
+            zoom=4,
+            color="casosAcumulado",
+            color_continuous_scale="Reds",
+            opacity=0.55
+        )
+
+        fig.update_layout(
+            mapbox_style="carto-darkmatter",
+            margin=dict(
+                l=0,
+                r=0,
+                t=0,
+                b=0
+            )
+        )
+
+        return fig
+
+    # =====================================
+    # LOCALIZAÇÃO
+    # =====================================
+
+    @app.callback(
+        Output("location-button", "children"),
+        Input("choropleth-map", "clickData")
     )
+    def update_location(click_data):
 
-    fig.update_layout(
-        paper_bgcolor="#242424",
-        mapbox_style="carto-darkmatter",
-        autosize=True,
-        margin=dict(l=0, r=0, t=0, b=0),
-        showlegend=False
-    )
+        if click_data:
+            state = click_data["points"][0]["location"]
+            return state
 
-    return fig
-
-
-@app.callback(
-    Output("location-button","children"),
-    [Input("choropleth-map","clickData"),Input("location-button","n_clicks")]
-)
-def update_location(click_data, n_clicks):
-
-    change_id = [p["prop_id"] for p in dash.callback_context.triggered][0]
-
-    if click_data is not None and change_id != "location-button.n_clicks":
-        state = click_data["points"][0]["location"]
-        return "{}".format(state)
-    else:
         return "BRASIL"
 
+    # =====================================
+    # UPLOAD
+    # =====================================
 
-if __name__ == "__main__":
-    app.run(debug=True)
+    @app.callback(
+        Output("upload-status", "children"),
+        Input("upload-data", "contents"),
+        State("upload-data", "filename")
+    )
+    def upload_excel(contents, filename):
+
+        if contents is None:
+            return ""
+
+        try:
+
+            content_type, content_string = contents.split(",")
+
+            decoded = base64.b64decode(content_string)
+
+            if filename.endswith(".xlsx"):
+
+                df = pd.read_excel(
+                    io.BytesIO(decoded)
+                )
+
+            elif filename.endswith(".csv"):
+
+                df = pd.read_csv(
+                    io.BytesIO(decoded)
+                )
+
+            else:
+                return "Formato inválido"
+
+            payload = df.to_dict(
+                orient="records"
+            )
+
+            r = redis.Redis(
+                host="localhost",
+                port=6379,
+                db=0,
+                decode_responses=True
+            )
+
+            r.publish(
+                "covid_data",
+                json.dumps(payload)
+            )
+
+            return f"{filename} enviado com sucesso!"
+
+        except Exception as e:
+
+            return f"Erro: {e}"
+
